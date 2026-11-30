@@ -1,0 +1,8 @@
+{
+  "host": "127.0.0.1",
+  "login_port": 5999,
+  "world_port": 9000,
+  "username": "your-account",
+  "password": "your-password",
+  "character": "YourCharacter"
+}

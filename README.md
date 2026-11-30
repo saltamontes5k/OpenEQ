@@ -5,6 +5,28 @@ wgpu renderer. It reads your existing EverQuest assets and speaks EQEmu's RoF2
 protocol. The previous C# mainline is preserved on branch
 `codex/legacy-csharp-mainline-2026-09-28`; `master` is the Rust client.
 
+## This fork
+
+A fork of [daeken/OpenEQ](https://github.com/daeken/OpenEQ), tracking upstream
+`master` at `9c0e5fc`. It adds a headless test harness and the RoF2 protocol
+fixes that came out of running it against a live EQEmu world:
+
+- `questprobe` — logs in, teleports to a named NPC, says lines, fights, loots,
+  hands items in and moves corpses, then asserts on the captured transcript.
+  Scenarios are plain JSON and the process exits non-zero if an expectation
+  fails, so a quest chain can be regression-tested from a script.
+- `charcreate` — headless RoF2 character creation against the world server.
+- Interaction fixes found by the probes: world-container inventory slots
+  (4000–4009), item use from the cursor slot, zone-point tracking with the
+  duplicate post-handoff zone request filtered out, and `OP_GroundSpawn`
+  (0x6fca) parsing.
+- An optional stat-list/auth exchange (`OP 0x1338` / `OP 0x7777`) for servers
+  that gate zone entry on client auth; servers without the rule never request
+  it.
+
+Both tools take credentials from a `--config` file that stays outside the
+repository; see [`probe.example.json`](probe.example.json).
+
 For development or migration to another agent runtime, start with the
 [current agent handoff](docs/AGENT_HANDOFF.md). It covers the verified checkpoint,
 environment, evidence migration, test fixtures and ordered remaining work.

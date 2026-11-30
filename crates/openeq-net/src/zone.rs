@@ -106,6 +106,17 @@ pub enum ZoneEvent {
     Time { hour: u8, minute: u8 },
     Hp { id: u32, percent: u8 },
     Other { opcode: u16, size: usize },
+    /// Custom OP 0x1338: server-pushed stat list (`u32 count`, then `{ u32 key, u64 val }`
+    /// entries). Key 1 carries the classes bitmask the client must echo in OP_CAuth.
+    AuthStats(Vec<(u32, u64)>),
+    /// OP_GroundSpawn (0x6fca): a ground item / world object. Object_Struct wire
+    /// layout: name[64]@4, zone_id@68, instance@70, drop_id@72, heading@80,
+    /// z@96, x@100, y@104, object_type@112.
+    GroundItem {
+        drop_id: u32,
+        name: String,
+        position: Position,
+    },
 }
 
 // Contains a login handoff key: deliberately no Debug implementation.
@@ -158,6 +169,12 @@ pub struct ZoneClient {
     world: Option<WorldHandoff>,
     handoff: Option<PendingHandoff>,
     recovery_transfer: RecoveryTransfer,
+    /// Zone exits the server advertised for the current zone, keyed by
+    /// destination zone id (OP_SendZonepoints carries destinations only).
+    zone_points: std::collections::HashMap<u16, gameplay::ZonePoint>,
+    /// When the last authenticated zone handoff completed; used to drop the
+    /// spurious zone request the server issues right after a handoff.
+    transition_at: Option<std::time::Instant>,
 }
 
 impl ZoneClient {
@@ -183,6 +200,8 @@ impl ZoneClient {
             world: None,
             handoff: None,
             recovery_transfer: RecoveryTransfer::default(),
+            zone_points: Default::default(),
+            transition_at: None,
         })
     }
 
@@ -281,6 +300,11 @@ impl ZoneClient {
                         endurance,
                     }));
             }
+            // A handoff completed moments ago: the server sometimes asks for a
+            // second, spurious zone right away (Commonlands 408 -> East Commonlands).
+            let freshly_handed_off = self
+                .transition_at
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5));
             match &event {
                 GameplayEvent::Death(death) => {
                     tracing::info!(target: "openeq_net::recovery", id = death.id,
@@ -309,8 +333,17 @@ impl ZoneClient {
                             })?);
                     }
                 }
+                GameplayEvent::ZonePoints(points) => {
+                    self.zone_points =
+                        points.iter().map(|point| (point.zone_id, point.clone())).collect();
+                }
                 GameplayEvent::ZoneChangeRequested(destination) => {
-                    if self.current_zone != Some((destination.zone_id, destination.instance_id)) {
+                    if freshly_handed_off {
+                        tracing::warn!(
+                            zone_id = destination.zone_id,
+                            "ignoring zone request that arrived right after a handoff"
+                        );
+                    } else if self.current_zone != Some((destination.zone_id, destination.instance_id)) {
                         self.control
                             .push_back(gameplay::encode_command(Command::ZoneChange {
                                 character: self.character.clone(),
@@ -336,6 +369,8 @@ impl ZoneClient {
                             zone_id: *zone_id,
                             instance_id: *instance_id,
                         };
+                        self.zone_points.clear();
+                        self.transition_at = Some(std::time::Instant::now());
                         self.begin_handoff()?;
                         self.pending.push_back(ZoneEvent::Gameplay(event));
                         return Ok(ZoneEvent::Gameplay(transition));
@@ -417,6 +452,56 @@ impl ZoneClient {
                 hour: data[0],
                 minute: data[1],
             },
+            0x1338 if data.len() >= 4 => {
+                let mut c = Cursor(data);
+                let count = c.u32().unwrap_or(0) as usize;
+                let mut stats = Vec::with_capacity(count.min(64));
+                for _ in 0..count.min(64) {
+                    let Some(key) = c.u32() else { break };
+                    let Some(bytes) = c.take(8) else { break };
+                    let mut value = [0u8; 8];
+                    value.copy_from_slice(bytes);
+                    stats.push((key, u64::from_le_bytes(value)));
+                }
+                ZoneEvent::AuthStats(stats)
+            }
+            0x6fca if data.len() >= 8 => {
+                // RoF2 OP_GroundSpawn (EQEmu ENCODE(OP_GroundSpawn)): u32 drop_id,
+                // NUL-terminated actor name, then u16 zone_id, u16 instance,
+                // u32 unique id, u32 constant, and floats heading, tilt_x, tilt_y,
+                // size, y, x, z, finished by i32 object_type. The name is variable
+                // length, so every later field is offset from its terminator.
+                let name_start = 4usize;
+                let name_end = data[name_start..]
+                    .iter()
+                    .position(|b| *b == 0)
+                    .map(|p| name_start + p)
+                    .unwrap_or(data.len());
+                let name = String::from_utf8_lossy(&data[name_start..name_end]).into_owned();
+                let base = name_end + 1;
+                if base + 44 > data.len() {
+                    return Ok(ZoneEvent::Other {
+                        opcode: packet.opcode,
+                        size: data.len(),
+                    });
+                }
+                let read_f32 = |offset: usize| {
+                    let o = base + offset;
+                    f32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]])
+                };
+                let drop_id = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+                ZoneEvent::GroundItem {
+                    drop_id,
+                    name,
+                    position: Position {
+                        // heading/tilts/size occupy 12..28, then y, x, z.
+                        x: read_f32(32),
+                        y: read_f32(28),
+                        z: read_f32(36),
+                        ..Default::default()
+                    },
+                }
+            }
             _ => ZoneEvent::Other {
                 opcode: packet.opcode,
                 size: data.len(),
@@ -461,6 +546,18 @@ impl ZoneClient {
         Ok(())
     }
 
+    /// Destination of a zone exit the server advertised in this zone.
+    pub fn zone_point(&self, destination_zone_id: u16) -> Option<gameplay::ZonePoint> {
+        self.zone_points.get(&destination_zone_id).cloned()
+    }
+
+    /// Current zone's advertised zone exits (diagnostic).
+    pub fn zone_point_destinations(&self) -> Vec<u16> {
+        let mut destinations: Vec<u16> = self.zone_points.keys().copied().collect();
+        destinations.sort_unstable();
+        destinations
+    }
+
     pub async fn command(&self, command: Command) -> Result<(), ZoneError> {
         if self.is_zoning() {
             return Err(ZoneError::Zoning);
@@ -487,6 +584,24 @@ impl ZoneClient {
         Ok(())
     }
 
+    /// Activate an inventory item on the current target (item-use request).
+    /// The server runs EVENT_ITEM_CLICK_CAST_CLIENT for the item's click spell.
+    pub async fn item_click(
+        &self,
+        slot: crate::inventory::InventorySlot,
+        target_id: u32,
+    ) -> Result<(), ZoneError> {
+        if self.is_zoning() {
+            return Err(ZoneError::Zoning);
+        }
+        let packet = crate::item_use::encode_command(crate::item_use::ItemUseCommand::Click {
+            slot,
+            target_id,
+        })?;
+        self.stream.send(&packet).await?;
+        Ok(())
+    }
+
     pub async fn target(&self, id: u32) -> Result<(), ZoneError> {
         if self.is_zoning() {
             return Err(ZoneError::Zoning);
@@ -494,6 +609,93 @@ impl ZoneClient {
         self.stream
             .send(&AppPacket::new(0x075d, id.to_le_bytes().to_vec()))
             .await?;
+        Ok(())
+    }
+
+    /// Optional client auth (server rule `Custom:ServerAuthStats`): reply on OP 0x7777
+    /// with `u64(classes_bits * spawn_id)` XOR'd with the shared key over the first 8
+    /// bytes of a 260-byte AuthResponse payload. Servers that do not enable the rule
+    /// never request this exchange.
+    pub async fn send_client_auth(
+        &self,
+        classes_bits: u32,
+        spawn_id: u32,
+        key: u32,
+    ) -> Result<(), ZoneError> {
+        if self.is_zoning() {
+            return Err(ZoneError::Zoning);
+        }
+        let value = (classes_bits as u64) * (spawn_id as u64);
+        let mut hash = value.to_le_bytes();
+        let key_bytes = key.to_le_bytes();
+        for (i, byte) in hash.iter_mut().enumerate() {
+            *byte ^= key_bytes[i % 4];
+        }
+        let mut payload = vec![0u8; 260];
+        payload[..8].copy_from_slice(&hash);
+        self.stream.send(&AppPacket::new(0x7777, payload)).await?;
+        Ok(())
+    }
+
+    /// Click a ground item / world object (OP_ClickObject: drop_id + player_id).
+    /// The item is delivered to the cursor.
+    pub async fn click_object(&self, drop_id: u32, player_id: u32) -> Result<(), ZoneError> {
+        if self.is_zoning() {
+            return Err(ZoneError::Zoning);
+        }
+        let mut payload = Vec::with_capacity(8);
+        payload.extend_from_slice(&drop_id.to_le_bytes());
+        payload.extend_from_slice(&player_id.to_le_bytes());
+        self.stream.send(&AppPacket::new(0x4aa1, payload)).await?;
+        Ok(())
+    }
+
+    /// Request a tradeskill combine in an inventory container slot (bag item).
+    /// RoF2 OP_TradeSkillCombine payload is NewCombine_Struct: int16 container_slot,
+    /// int16 guildtribute_slot. World-object combines use container_slot 1000 and
+    /// require the object to have been clicked first.
+    pub async fn trade_skill_combine(&self, container_slot: i16) -> Result<(), ZoneError> {
+        if self.is_zoning() {
+            return Err(ZoneError::Zoning);
+        }
+        // RoF2 NewCombine_Struct is two InventorySlot_Structs (12 bytes each):
+        // {int16 Type; int16 Unknown02; int16 Slot; int16 SubIndex;
+        //  int16 AugIndex; int16 Unknown01}.
+        let mut payload = Vec::with_capacity(24);
+        // container: possessions slot, no bag sub-index, socket 0.
+        payload.extend_from_slice(&0i16.to_le_bytes());
+        payload.extend_from_slice(&0i16.to_le_bytes());
+        payload.extend_from_slice(&container_slot.to_le_bytes());
+        payload.extend_from_slice(&(-1i16).to_le_bytes());
+        payload.extend_from_slice(&0i16.to_le_bytes());
+        payload.extend_from_slice(&0i16.to_le_bytes());
+        // guild tribute slot: unused on this server.
+        payload.extend_from_slice(&0i16.to_le_bytes());
+        payload.extend_from_slice(&0i16.to_le_bytes());
+        payload.extend_from_slice(&(-1i16).to_le_bytes());
+        payload.extend_from_slice(&(-1i16).to_le_bytes());
+        payload.extend_from_slice(&0i16.to_le_bytes());
+        payload.extend_from_slice(&0i16.to_le_bytes());
+        self.stream.send(&AppPacket::new(0x579a, payload)).await?;
+        Ok(())
+    }
+
+    /// Request a tradeskill combine in the open world container (a static
+    /// tradeskill object clicked with `click_object`). RoF2 sends type World
+    /// (4) with slot -1, which the server maps to
+    /// SLOT_TRADESKILL_EXPERIMENT_COMBINE.
+    pub async fn trade_skill_combine_world(&self) -> Result<(), ZoneError> {
+        if self.is_zoning() {
+            return Err(ZoneError::Zoning);
+        }
+        let mut payload = Vec::with_capacity(24);
+        for v in [4i16, 0, -1, -1, -1, 0] {
+            payload.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [-1i16, -1, -1, -1, -1, 0] {
+            payload.extend_from_slice(&v.to_le_bytes());
+        }
+        self.stream.send(&AppPacket::new(0x579a, payload)).await?;
         Ok(())
     }
 

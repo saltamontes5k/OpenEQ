@@ -42,13 +42,15 @@ pub enum ItemUseEvent {
     },
 }
 
-/// RoF2 permits bag clicks but not bank, cursor, merchant, or augment addresses.
+/// RoF2 permits main-inventory, bag, and cursor clicks; not bank, merchant,
+/// or augment addresses. Slot 33 (CURSOR) is where SummonItem / quest rewards
+/// land, and the server accepts an item-use request from it.
 pub fn supports_click(slot: InventorySlot) -> bool {
     slot.kind == 0
         && slot.augment.is_none()
         && match slot.bag {
-            None => slot.slot <= 32,
-            Some(index) => (23..=32).contains(&slot.slot) && index < 200,
+            None => slot.slot <= 33,
+            Some(index) => (23..=33).contains(&slot.slot) && index < 200,
         }
 }
 
@@ -157,7 +159,6 @@ mod tests {
         );
         assert_eq!(slot.server_slot(), Some(4413));
         for slot in [
-            InventorySlot::CURSOR,
             InventorySlot::bank(0),
             InventorySlot::shared_bank(0),
             InventorySlot::possessions(13).in_bag(0),
@@ -171,6 +172,8 @@ mod tests {
         }
         assert!(supports_click(InventorySlot::possessions(13)));
         assert!(supports_click(InventorySlot::possessions(32)));
+        // Cursor (slot 33) is a valid click source: quest rewards land there.
+        assert!(supports_click(InventorySlot::CURSOR));
     }
 
     #[test]

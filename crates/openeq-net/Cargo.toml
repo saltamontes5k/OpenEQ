@@ -22,3 +22,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 [[bin]]
 name = "eqlogin"
 path = "src/bin/eqlogin.rs"
+
+[[bin]]
+name = "questprobe"
+path = "src/bin/questprobe.rs"
+
+[[bin]]
+name = "charcreate"
+path = "src/bin/charcreate.rs"

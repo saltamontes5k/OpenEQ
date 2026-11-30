@@ -57,6 +57,8 @@ impl InventorySlot {
             (1, None) if slot < 24 => Some(2000 + slot),
             (2, None) if slot < 2 => Some(2500 + slot),
             (3, None) if slot < 8 => Some(3000 + slot),
+            // World container slots (a clicked tradeskill object): server words 4000..4009.
+            (4, None) if slot < 10 => Some(4000 + slot),
             (0, Some(b)) if (23..=33).contains(&slot) && b < 200 => {
                 Some(4010 + (slot - 23) * 200 + u32::from(b))
             }
@@ -72,6 +74,7 @@ impl InventorySlot {
             2000..=2023 => (1, id - 2000, None),
             2500..=2501 => (2, id - 2500, None),
             3000..=3007 => (3, id - 3000, None),
+            4000..=4009 => (4, id - 4000, None),
             4010..=6209 => (0, 23 + (id - 4010) / 200, Some(((id - 4010) % 200) as u16)),
             6210..=11009 => (1, (id - 6210) / 200, Some(((id - 6210) % 200) as u16)),
             11010..=11409 => (2, (id - 11010) / 200, Some(((id - 11010) % 200) as u16)),

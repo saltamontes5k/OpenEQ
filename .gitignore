@@ -3,3 +3,13 @@
 .DS_Store
 /.cache
 *.zip
+
+# Local run artifacts. These never belong in the repository: transcripts,
+# one-off scenario scripts, and credentials.
+*.log
+/probe.json
+*.orig.hash.txt
+scenario-*.json
+/god-deep-findings.md
+/shroud-verify-queries.md
+/grant-svp-sol-pop.sql
