@@ -8,11 +8,12 @@ use openeq_net::{
     world::{WorldClient, WorldError},
     zone::{ZoneClient, ZoneEvent},
 };
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::{
     fs::OpenOptions,
     io::Write,
     net::SocketAddr,
-    os::unix::fs::OpenOptionsExt,
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -243,11 +244,11 @@ async fn main() -> anyhow::Result<()> {
         .collect::<Vec<_>>()
         .join(",");
     let restore = format!("UPDATE character_data SET {assignments} WHERE {FIXTURE} AND ingame=0;");
-    let mut snapshot = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&args[2])?;
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut snapshot = options.open(&args[2])?;
     snapshot.write_all(restore.as_bytes())?;
     snapshot.sync_all()?;
     let result = probe(&config).await;
