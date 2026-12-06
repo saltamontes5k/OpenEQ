@@ -97,6 +97,13 @@ struct Step {
     /// Advance a task activity through the server's task system (no GM kill needed).
     #[serde(default)]
     task_update: Option<TaskUpdateSpec>,
+    /// Accept a task just offered by the anchored NPC (shared tasks need the
+    /// real OP_AcceptNewTask packet, which the headless client cannot click).
+    #[serde(default)]
+    task_accept: Option<u32>,
+    /// Accept a shared task via OP_SharedTaskAcceptNew (0x6646).
+    #[serde(default)]
+    shared_task_accept: Option<u32>,
     #[serde(default)]
     say: Vec<String>,
     #[serde(default)]
@@ -891,6 +898,35 @@ async fn main() -> anyhow::Result<()> {
             println!("FAIL step {index}: npc '{}' not found in zone", step.npc);
             failures += 1;
             continue;
+        }
+        if let Some(task_id) = step.task_accept {
+            if let Some(npc_id) = click_target {
+                zone.command(Command::AcceptTask {
+                    task_type: 0,
+                    task_id,
+                    npc_entity_id: npc_id,
+                })
+                .await?;
+                println!("task_accept| {task_id} from npc {npc_id}");
+                world.pump(&mut zone, 3).await?;
+            } else {
+                println!("FAIL step {index}: task_accept requires an npc anchor");
+                failures += 1;
+            }
+        }
+        if let Some(task_id) = step.shared_task_accept {
+            if let Some(npc_id) = click_target {
+                zone.command(Command::AcceptSharedTask {
+                    npc_entity_id: npc_id,
+                    task_id,
+                })
+                .await?;
+                println!("shared_task_accept| {task_id} from npc {npc_id}");
+                world.pump(&mut zone, 3).await?;
+            } else {
+                println!("FAIL step {index}: shared_task_accept requires an npc anchor");
+                failures += 1;
+            }
         }
         if step.clear_cursor {
             world.clear_cursor(&mut zone).await?;

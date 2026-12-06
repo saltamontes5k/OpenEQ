@@ -91,6 +91,19 @@ pub enum Command {
         door_id: u8,
         player_id: u32,
     },
+    /// Accept a task the server just offered via a task selector
+    /// (OP_AcceptNewTask). Shared tasks need this to create their identity;
+    /// the headless client cannot click the selector window.
+    AcceptTask {
+        task_type: u32,
+        task_id: u32,
+        npc_entity_id: u32,
+    },
+    /// Shared tasks are accepted with a separate opcode and a 20-byte struct.
+    AcceptSharedTask {
+        npc_entity_id: u32,
+        task_id: u32,
+    },
     /// Requests a zone change; the server must accept before the client leaves.
     /// For a natural border crossing, use the destination zone/instance from
     /// its zone point and reason 0. The server resolves the exit from the last
@@ -715,6 +728,27 @@ pub fn encode_command(command: Command) -> Result<AppPacket, ZoneError> {
             out[0] = door_id;
             out[12..14].copy_from_slice(&id.to_le_bytes());
             0x3a8f
+        }
+        Command::AcceptTask {
+            task_type,
+            task_id,
+            npc_entity_id,
+        } => {
+            out.resize(12, 0);
+            out[0..4].copy_from_slice(&task_type.to_le_bytes());
+            out[4..8].copy_from_slice(&task_id.to_le_bytes());
+            out[8..12].copy_from_slice(&npc_entity_id.to_le_bytes());
+            0x0a23
+        }
+        Command::AcceptSharedTask {
+            npc_entity_id,
+            task_id,
+        } => {
+            out.resize(20, 0);
+            out[8..12].copy_from_slice(&npc_entity_id.to_le_bytes());
+            out[12..16].copy_from_slice(&task_id.to_le_bytes());
+            out[16..20].copy_from_slice(&1.0f32.to_le_bytes());
+            0x6646
         }
         Command::ZoneChange {
             character,
