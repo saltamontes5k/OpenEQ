@@ -26,6 +26,8 @@ fixes that came out of running it against a live EQEmu world:
 
 Both tools take credentials from a `--config` file that stays outside the
 repository; see [`probe.example.json`](probe.example.json).
+[`run-trials.example.ps1`](run-trials.example.ps1) drives a matrix of trial
+scenarios through the probe and shows the shape of a repeatable run.
 
 For development or migration to another agent runtime, start with the
 [current agent handoff](docs/AGENT_HANDOFF.md). It covers the verified checkpoint,

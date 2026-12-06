@@ -13,3 +13,7 @@ scenario-*.json
 /god-deep-findings.md
 /shroud-verify-queries.md
 /grant-svp-sol-pop.sql
+
+# Local trial runners and their transcripts. Only the sanitized example ships.
+/run-*.ps1
+!/run-*.example.ps1
