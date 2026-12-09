@@ -36,6 +36,7 @@ pub mod guild;
 pub mod item_use;
 pub mod progression;
 pub mod raid;
+pub mod tasks;
 pub mod session;
 pub mod social;
 pub mod trade;

@@ -14,7 +14,13 @@ fixes that came out of running it against a live EQEmu world:
 - `questprobe` — logs in, teleports to a named NPC, says lines, fights, loots,
   hands items in and moves corpses, then asserts on the captured transcript.
   Scenarios are plain JSON and the process exits non-zero if an expectation
-  fails, so a quest chain can be regression-tested from a script.
+  fails, so a quest chain can be regression-tested from a script. Quest steps
+  can also accept a task from the parsed `OP_TaskSelectWindow` /
+  `OP_SharedTaskSelectWindow` (`task_select`), kill with a client-authored
+  `#damage`/autoattack so task kill credit runs (`kill_credit`), loot a
+  corpse by spawn name (`loot_corpse`), toggle the GM flag for quest doors
+  (`gm_flag`), save through `#save` (`save_state`), and fail on captured
+  `[QuestErrors]`/script-error chat lines.
 - `charcreate` — headless RoF2 character creation against the world server.
 - Interaction fixes found by the probes: world-container inventory slots
   (4000–4009), item use from the cursor slot, zone-point tracking with the

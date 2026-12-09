@@ -92,8 +92,9 @@ pub enum Command {
         player_id: u32,
     },
     /// Accept a task the server just offered via a task selector
-    /// (OP_AcceptNewTask). Shared tasks need this to create their identity;
-    /// the headless client cannot click the selector window.
+    /// (OP_AcceptNewTask). `task_type` and `npc_entity_id` come from the
+    /// selector window the server validated the offer against; shared tasks
+    /// use `AcceptSharedTask` instead.
     AcceptTask {
         task_type: u32,
         task_id: u32,
@@ -103,6 +104,11 @@ pub enum Command {
     AcceptSharedTask {
         npc_entity_id: u32,
         task_id: u32,
+    },
+    /// Dismisses the selector window (OP_AcceptNewTask with task id 0).
+    DeclineTask {
+        task_type: u32,
+        npc_entity_id: u32,
     },
     /// Requests a zone change; the server must accept before the client leaves.
     /// For a natural border crossing, use the destination zone/instance from
@@ -569,6 +575,8 @@ pub enum GameplayEvent {
         rejected: bool,
     },
     LootComplete,
+    /// Task selector windows and task description records.
+    Tasks(crate::tasks::TaskEvent),
 }
 
 use crate::{
@@ -734,21 +742,29 @@ pub fn encode_command(command: Command) -> Result<AppPacket, ZoneError> {
             task_id,
             npc_entity_id,
         } => {
-            out.resize(12, 0);
-            out[0..4].copy_from_slice(&task_type.to_le_bytes());
-            out[4..8].copy_from_slice(&task_id.to_le_bytes());
-            out[8..12].copy_from_slice(&npc_entity_id.to_le_bytes());
-            0x0a23
+            return crate::tasks::encode_command(crate::tasks::TaskCommand::Accept {
+                task_type,
+                task_id,
+                giver_id: npc_entity_id,
+            });
         }
         Command::AcceptSharedTask {
             npc_entity_id,
             task_id,
         } => {
-            out.resize(20, 0);
-            out[8..12].copy_from_slice(&npc_entity_id.to_le_bytes());
-            out[12..16].copy_from_slice(&task_id.to_le_bytes());
-            out[16..20].copy_from_slice(&1.0f32.to_le_bytes());
-            0x6646
+            return crate::tasks::encode_command(crate::tasks::TaskCommand::AcceptShared {
+                task_id,
+                giver_id: npc_entity_id,
+            });
+        }
+        Command::DeclineTask {
+            task_type,
+            npc_entity_id,
+        } => {
+            return crate::tasks::encode_command(crate::tasks::TaskCommand::Decline {
+                task_type,
+                giver_id: npc_entity_id,
+            });
         }
         Command::ZoneChange {
             character,
@@ -901,6 +917,9 @@ pub fn parse_packet(opcode: u16, data: &[u8]) -> Option<Result<GameplayEvent, Zo
     }
     if let Some(event) = crate::progression::parse_packet(opcode, data) {
         return Some(event.map(GameplayEvent::Progression));
+    }
+    if let Some(event) = crate::tasks::parse_packet(opcode, data) {
+        return Some(event.map(GameplayEvent::Tasks));
     }
     if !matches!(
         opcode,
