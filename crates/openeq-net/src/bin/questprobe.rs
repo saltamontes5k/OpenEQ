@@ -2147,40 +2147,47 @@ async fn main() -> anyhow::Result<()> {
         if let Some(kill_name) = &step.kill_loot {
             let deaths_before = world.deaths.len();
             let known_corpses: Vec<u32> = world.corpse_spawns.keys().copied().collect();
-            // Anchor handles positioning+targeting; then kill via GM command.
-            zone.command(Command::Chat {
-                channel: ChatChannel::Say,
-                target: String::new(),
-                text: "#kill".into(),
-                language: 0,
-            })
-            .await?;
-            for _ in 0..8 {
+            // A GM #kill has no client killer: no corpse is built and task/death
+            // credit never runs. Use a client-authored #damage kill, which keeps
+            // the credit path and creates the corpse; fall back to #kill only for
+            // damage-immune targets (where looting is impossible regardless).
+            let mut died = false;
+            for _ in 0..20 {
+                world.say_text(&mut zone, "#damage 1000000000").await?;
+                world.pump_ms(&mut zone, 200).await?;
                 if world.deaths.len() > deaths_before {
+                    died = true;
                     break;
                 }
-                world.pump(&mut zone, 1).await?;
+            }
+            if !died {
+                println!("kill_loot| target survived #damage; falling back to #kill (no corpse)");
+                world.say_text(&mut zone, "#kill").await?;
+                for _ in 0..10 {
+                    world.pump_ms(&mut zone, 200).await?;
+                    if world.deaths.len() > deaths_before {
+                        died = true;
+                        break;
+                    }
+                }
+            }
+            if !died {
+                println!("FAIL step {index}: kill_loot '{kill_name}' produced no death");
+                failures += 1;
+                continue;
             }
             let Some(death) = pick_death(&world.deaths, deaths_before, kill_name) else {
                 println!("FAIL step {index}: kill_loot '{kill_name}' produced no death");
                 failures += 1;
                 continue;
             };
-            // The death packet arrives before the server finishes building the
-            // corpse, and OP_Death's corpse field is the dying mob's id, not the
-            // new corpse entity. Resolve the corpse from the spawn stream.
-            let mut corpse = None;
-            for _ in 0..10 {
-                corpse = world.corpse_spawn_for_new(&death.name, &known_corpses);
-                if corpse.is_some() {
-                    break;
-                }
-                world.pump(&mut zone, 1).await?;
-            }
-            let Some(corpse) = corpse.or_else(|| {
-                // RoF2 reuses the dying mob's id for the corpse.
-                (death.corpse_field != 0).then_some(death.corpse_field)
-            }) else {
+            // RoF2 reuses the dying mob's id for the corpse (EntityList::AddCorpse)
+            // and does not send a second spawn for it, so the death field is the
+            // lootable entity. A separately announced corpse spawn wins if present.
+            let Some(corpse) = world
+                .corpse_spawn_for_new(&death.name, &known_corpses)
+                .or_else(|| (death.corpse_field != 0).then_some(death.corpse_field))
+            else {
                 println!(
                     "FAIL step {index}: kill_loot '{kill_name}' produced no corpse \
                      (death field {}; known corpses {:?})",
