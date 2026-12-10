@@ -1573,10 +1573,7 @@ async fn main() -> anyhow::Result<()> {
             if reply.contains("saved") {
                 println!("save| character/task state saved through #save");
             } else {
-                println!(
-                    "FAIL step {index}: '#save' did not confirm a save \
-                     (character/task state may only persist on a clean logout)"
-                );
+                println!("FAIL step {index}: '#save' did not confirm a save");
                 failures += 1;
             }
         }
