@@ -1062,6 +1062,10 @@ impl LiveWorld {
                             }
                         }
                         ZoneEvent::Gameplay(event) => self.gameplay_event(event),
+                        // The renderer has no use for the custom NMS window
+                        // stream, the auth-stats push (the probe answers it) or
+                        // a ground-item notification beyond its spawn.
+                        ZoneEvent::NmsData(_) | ZoneEvent::AuthStats(_) | ZoneEvent::GroundItem { .. } => {}
                         ZoneEvent::Other { .. } => {}
                     }
                 }

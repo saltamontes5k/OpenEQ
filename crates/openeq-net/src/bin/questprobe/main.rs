@@ -13,6 +13,8 @@ use openeq_net::{
 use serde::Deserialize;
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
+mod nms_probe;
+
 #[derive(Deserialize)]
 struct Scenario {
     steps: Vec<Step>,
@@ -153,6 +155,25 @@ struct Step {
     /// Do not fail this step on quest script diagnostics captured from chat.
     #[serde(default)]
     allow_errors: bool,
+    /// Wait until an NMS window key/title/widget/canvas text contains this.
+    #[serde(default)]
+    nms_wait: Option<String>,
+    /// Send an NMS key: space, enter, escape, up/down/left/right, or one letter.
+    #[serde(default)]
+    nms_key: Option<String>,
+    /// Click an NMS button/canvas button by its visible label.
+    #[serde(default)]
+    nms_click: Option<String>,
+    /// Send a raw NMS action id (kind 6 = canvas, kind 1 = widget button).
+    #[serde(default)]
+    nms_action: Option<u16>,
+    #[serde(default)]
+    nms_kind: Option<u8>,
+    /// Fail unless the current NMS window text contains this string.
+    #[serde(default)]
+    nms_expect: Option<String>,
+    #[serde(default)]
+    nms_dump: bool,
     #[serde(default)]
     say: Vec<String>,
     #[serde(default)]
@@ -225,6 +246,23 @@ struct TaskUpdateSpec {
 
 fn default_task_count() -> u32 {
     1
+}
+
+fn nms_key_value(key: &str) -> u32 {
+    match key.to_ascii_lowercase().as_str() {
+        "up" => 1,
+        "down" => 2,
+        "left" => 3,
+        "right" => 4,
+        "space" => 5,
+        "enter" => 6,
+        "escape" => 7,
+        other => other
+            .chars()
+            .next()
+            .map(|c| c.to_ascii_uppercase() as u32)
+            .unwrap_or(0),
+    }
 }
 
 /// Selector choice accepted by `task_select`.
@@ -428,6 +466,11 @@ struct World {
     step_errors: Vec<String>,
     /// A `#gm off` we have not restored yet.
     gm_flag_off: bool,
+    /// Headless model of the server's NMS window stream.
+    nms: nms_probe::NmsState,
+    /// Last NMS HELLO; resent on a 5 s heartbeat so a zone hop cannot leave
+    /// the new zone process without capability.
+    nms_hello_at: Option<tokio::time::Instant>,
 }
 
 impl World {
@@ -1099,6 +1142,10 @@ impl World {
             tokio::select! {
                 _ = tokio::time::sleep_until(deadline) => break,
                 _ = heartbeat.tick() => {
+                    if self.nms_hello_at.map_or(true, |t| t.elapsed() >= Duration::from_secs(5)) {
+                        zone.send_nms_hello().await?;
+                        self.nms_hello_at = Some(tokio::time::Instant::now());
+                    }
                     self.maintain_client_auth(zone).await?;
                     if self.position_ready
                         && let Some(id) = self.own
@@ -1331,7 +1378,15 @@ impl World {
                             name,
                         });
                     }
+                    ZoneEvent::NmsData(data) => {
+                        self.nms.handle(&data);
+                    }
                     ZoneEvent::Ready => {
+                        if !self.nms.hello_sent {
+                            zone.send_nms_hello().await?;
+                            self.nms.hello_sent = true;
+                            println!("nms| hello sent");
+                        }
                         // OP_ClientReady went out: the zone will mark this
                         // client connected, which is when CAuth starts to be
                         // dispatched. Give that a beat (one heartbeat) so the
@@ -1487,6 +1542,8 @@ async fn main() -> anyhow::Result<()> {
         errors: Vec::new(),
         step_errors: Vec::new(),
         gm_flag_off: false,
+        nms: nms_probe::NmsState::default(),
+        nms_hello_at: None,
     };
     world.pump(&mut zone, 4).await?;
     anyhow::ensure!(world.own.is_some(), "own spawn not found after settle");
@@ -2656,6 +2713,70 @@ async fn main() -> anyhow::Result<()> {
             world.pump(&mut zone, 2).await?;
         }
         world.pump(&mut zone, step.listen_secs).await?;
+
+        if let Some(needle) = &step.nms_wait {
+            let mut found = world.nms.has(needle);
+            for _ in 0..10 {
+                if found {
+                    break;
+                }
+                world.pump(&mut zone, 1).await?;
+                found = world.nms.has(needle);
+            }
+            if found {
+                println!("nms| window matched '{needle}'");
+            } else {
+                println!("FAIL step {index}: no NMS window matching '{needle}'");
+                failures += 1;
+            }
+        }
+        if let Some(key) = &step.nms_key {
+            if let Some(id) = world.nms.window_id() {
+                let value = nms_key_value(key);
+                zone.send_nms_event(2, id, 0, value, "").await?;
+                println!("nms| key {key} ({value}) -> window {id}");
+                world.pump(&mut zone, 2).await?;
+            } else {
+                println!("FAIL step {index}: nms_key with no open window");
+                failures += 1;
+            }
+        }
+        if let Some(label) = &step.nms_click {
+            if let Some((kind, action)) = world.nms.click_action(label) {
+                if let Some(id) = world.nms.window_id() {
+                    zone.send_nms_event(kind, id, action, 0, "").await?;
+                    println!("nms| click {label} kind={kind} action={action} -> window {id}");
+                    world.pump(&mut zone, 2).await?;
+                }
+            } else {
+                println!("FAIL step {index}: no NMS button matching '{label}'");
+                failures += 1;
+            }
+        }
+        if let Some(action) = step.nms_action {
+            if let Some(id) = world.nms.window_id() {
+                let kind = step.nms_kind.unwrap_or(6);
+                zone.send_nms_event(kind, id, action, 0, "").await?;
+                println!("nms| action {action} kind={kind} -> window {id}");
+                world.pump(&mut zone, 2).await?;
+            } else {
+                println!("FAIL step {index}: nms_action with no open window");
+                failures += 1;
+            }
+        }
+        if step.nms_dump {
+            world.nms.dump();
+        }
+        if let Some(expect) = &step.nms_expect {
+            let text = world.nms.text().join("\n").to_ascii_lowercase();
+            if !text.contains(&expect.to_ascii_lowercase()) {
+                println!("FAIL step {index}: NMS text missing '{expect}'");
+                failures += 1;
+            } else {
+                println!("nms| text matched '{expect}'");
+            }
+        }
+
         let captured: String = world.transcript[start..].join("\n").to_ascii_lowercase();
         let missing: Vec<&String> = step
             .expect

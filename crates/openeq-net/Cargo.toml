@@ -25,7 +25,7 @@ path = "src/bin/eqlogin.rs"
 
 [[bin]]
 name = "questprobe"
-path = "src/bin/questprobe.rs"
+path = "src/bin/questprobe/main.rs"
 
 [[bin]]
 name = "charcreate"

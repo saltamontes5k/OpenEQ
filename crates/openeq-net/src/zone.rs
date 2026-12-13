@@ -104,6 +104,8 @@ pub enum ZoneEvent {
     Despawn(u32),
     Environment(Environment),
     Ready,
+    /// Raw OP_NMSWindowData (0x140a) payload. The probe owns the window model.
+    NmsData(Vec<u8>),
     Time { hour: u8, minute: u8 },
     Hp { id: u32, percent: u8 },
     Other { opcode: u16, size: usize },
@@ -275,6 +277,12 @@ impl ZoneClient {
         }
         let packet = self.stream.recv().await.ok_or(ZoneError::Closed)?;
         let data = &packet.data;
+        // NMS windows are a server-side custom protocol; keep the raw payload for the
+        // caller (the headless probe parses it, the real client's dinput8.dll
+        // renders it).
+        if packet.opcode == 0x140a {
+            return Ok(ZoneEvent::NmsData(data.to_vec()));
+        }
         if let Some(event) = gameplay::parse_packet(packet.opcode, data) {
             let event = event.inspect_err(|_| {
                 tracing::warn!(
@@ -631,6 +639,45 @@ impl ZoneClient {
                 zone_id, instance_id, accept,
                 "sent resurrection answer");
         }
+        Ok(())
+    }
+
+    /// Announce NMS window capability. The server only marks a client capable
+    /// after this HELLO; without it every arcade game refuses to open.
+    pub async fn send_nms_hello(&self) -> Result<(), ZoneError> {
+        let mut data = Vec::with_capacity(7);
+        data.push(1); // HELLO
+        data.extend_from_slice(&1u16.to_le_bytes()); // dll version
+        data.extend_from_slice(&0u32.to_le_bytes()); // caps
+        self.stream
+            .send(&AppPacket::new(0x140b, data))
+            .await?;
+        Ok(())
+    }
+
+    /// Send one NMS window event (button, key, canvas click). `kind` follows
+    /// zone/nms_window.h: 1 button, 2 key, 6 canvas click.
+    pub async fn send_nms_event(
+        &self,
+        kind: u8,
+        window_id: u32,
+        action: u16,
+        value: u32,
+        text: &str,
+    ) -> Result<(), ZoneError> {
+        let bytes = text.as_bytes();
+        let len = bytes.len().min(255);
+        let mut data = Vec::with_capacity(13 + len);
+        data.push(2); // EVENT
+        data.extend_from_slice(&window_id.to_le_bytes());
+        data.push(kind);
+        data.extend_from_slice(&action.to_le_bytes());
+        data.extend_from_slice(&value.to_le_bytes());
+        data.push(len as u8);
+        data.extend_from_slice(&bytes[..len]);
+        self.stream
+            .send(&AppPacket::new(0x140b, data))
+            .await?;
         Ok(())
     }
 
