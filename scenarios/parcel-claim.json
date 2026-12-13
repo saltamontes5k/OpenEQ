@@ -1,0 +1,13 @@
+{
+  "steps": [
+    { "teleport": [91.98, -807.45, 4.85] },
+    {
+      "npc": "Banker_Lane",
+      "parcel_claim": [
+        { "slot": 1, "item_id": 1028653 },
+        { "slot": 2, "item_id": 1028668 }
+      ]
+    },
+    { "npc": "Banker_Lane", "move_item": { "from_slot": 25, "to_kind": 1, "to_slot": 1 } }
+  ]
+}

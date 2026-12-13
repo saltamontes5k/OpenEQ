@@ -132,6 +132,13 @@ struct Step {
     /// Persist character/task state through the self-targeted `#save` command.
     #[serde(default)]
     save_state: bool,
+    /// Claim parcel-merchant parcels: send OP_ShopRetrieveParcel for each
+    /// `{slot, item_id}` pair. The server matches the pair against
+    /// `character_parcels`, moves the item to inventory and clears the row.
+    /// Needs an `npc` anchor in the same zone; the parcel window itself is not
+    /// implemented in this client.
+    #[serde(default)]
+    parcel_claim: Option<Vec<ParcelClaim>>,
     /// Loot a corpse by spawn name (for kills issued in an earlier step).
     #[serde(default)]
     loot_corpse: Option<String>,
@@ -153,12 +160,25 @@ struct Step {
     listen_secs: u64,
 }
 
+/// One `character_parcels` row to claim: the slot the parcel sits in and its
+/// item id. The server ignores a claim whose pair does not match a row.
+#[derive(Deserialize, Clone, Debug)]
+struct ParcelClaim {
+    slot: u32,
+    item_id: u32,
+}
+
 #[derive(Deserialize, Clone, Debug)]
 struct MoveSpec {
     from_slot: u16,
+    /// Inventory type: 0 possessions (default), 1 bank, 2 shared bank, 3 trade.
+    #[serde(default)]
+    from_kind: u16,
     #[serde(default)]
     from_bag: Option<u16>,
     to_slot: u16,
+    #[serde(default)]
+    to_kind: u16,
     #[serde(default)]
     to_bag: Option<u16>,
 }
@@ -1577,6 +1597,46 @@ async fn main() -> anyhow::Result<()> {
                 failures += 1;
             }
         }
+        if let Some(claims) = &step.parcel_claim {
+            match (world.own, click_target) {
+                (Some(own_id), Some(merchant_id)) => {
+                    println!(
+                        "parcel| merchant entity {merchant_id}, claiming {} parcel(s)",
+                        claims.len()
+                    );
+                    for claim in claims {
+                        let before = world.transcript.len();
+                        if let Err(error) = zone
+                            .send_parcel_retrieve(merchant_id, own_id, claim.slot, claim.item_id)
+                            .await
+                        {
+                            println!(
+                                "FAIL step {index}: parcel slot {} item {} send failed: {error}",
+                                claim.slot, claim.item_id
+                            );
+                            failures += 1;
+                            continue;
+                        }
+                        world.pump(&mut zone, 2).await?;
+                        let reply = world.transcript[before..].join(" | ");
+                        if reply.is_empty() {
+                            println!(
+                                "parcel| slot {} item {} -> no chat line (claimed or ignored)",
+                                claim.slot, claim.item_id
+                            );
+                        } else {
+                            println!("parcel| slot {} item {} -> {reply}", claim.slot, claim.item_id);
+                        }
+                    }
+                }
+                _ => {
+                    println!(
+                        "FAIL step {index}: parcel_claim needs an `npc` anchor in the same zone"
+                    );
+                    failures += 1;
+                }
+            }
+        }
         // A selector window is the NPC's answer to the offer line, so
         // offer+select can live in one step: say first, then accept. The later
         // say loop skips the phrases already sent.
@@ -2086,7 +2146,7 @@ async fn main() -> anyhow::Result<()> {
         }
         if let Some(spec) = &step.move_item {
             let from = InventorySlot {
-                kind: 0,
+                kind: spec.from_kind,
                 slot: spec.from_slot,
                 bag: spec.from_bag,
                 augment: None,
@@ -2105,7 +2165,7 @@ async fn main() -> anyhow::Result<()> {
                 spec.to_slot
             };
             let to = InventorySlot {
-                kind: 0,
+                kind: spec.to_kind,
                 slot: to_slot,
                 bag: spec.to_bag,
                 augment: None,

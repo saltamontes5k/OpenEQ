@@ -546,6 +546,36 @@ impl ZoneClient {
         Ok(())
     }
 
+    /// Claim one parcel from a parcel merchant: the request a RoF2 parcel
+    /// window sends when the player clicks Retrieve. The server resolves the
+    /// merchant entity, matches `parcel_slot_id`/`parcel_item_id` against the
+    /// character's parcel rows, moves the item into inventory, deletes the row
+    /// and answers with a retrieve ack. This client has no parcel window, so
+    /// the probe sends the same 16-byte `ParcelRetrieve_Struct` directly.
+    pub async fn send_parcel_retrieve(
+        &mut self,
+        merchant_entity_id: u32,
+        player_entity_id: u32,
+        parcel_slot_id: u32,
+        parcel_item_id: u32,
+    ) -> Result<(), ZoneError> {
+        let mut data = Vec::with_capacity(16);
+        for field in [
+            merchant_entity_id,
+            player_entity_id,
+            parcel_slot_id,
+            parcel_item_id,
+        ] {
+            data.extend_from_slice(&field.to_le_bytes());
+        }
+        self.stream
+            .send(&AppPacket::new(ZoneOp::ShopRetrieveParcel as u16, data))
+            .await?;
+        tracing::debug!(target: "openeq_net::parcel", merchant_entity_id,
+            player_entity_id, parcel_slot_id, parcel_item_id, "sent parcel retrieve");
+        Ok(())
+    }
+
     /// Destination of a zone exit the server advertised in this zone.
     pub fn zone_point(&self, destination_zone_id: u16) -> Option<gameplay::ZonePoint> {
         self.zone_points.get(&destination_zone_id).cloned()

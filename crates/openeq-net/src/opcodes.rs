@@ -109,6 +109,8 @@ pub enum ZoneOp {
     ZoneChange = 0x2d18,
     Logout = 0x4ac6,
     CharInventory = 0x5ca6,
+    /// Claim a parcel from a parcel merchant (client -> server).
+    ShopRetrieveParcel = 0x7013,
 }
 
 /// Human-readable name for a world opcode, for logging.
