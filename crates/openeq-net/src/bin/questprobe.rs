@@ -1549,6 +1549,20 @@ async fn main() -> anyhow::Result<()> {
             }
         } else if !step.npc.is_empty() {
             println!("FAIL step {index}: npc '{}' not found in zone", step.npc);
+            let mut nearby: Vec<_> = world
+                .spawns
+                .values()
+                .filter(|spawn| spawn.npc && !spawn.is_corpse)
+                .map(|spawn| (spawn.name.clone(), spawn.id))
+                .collect();
+            nearby.sort();
+            nearby.dedup();
+            let names: Vec<String> = nearby
+                .iter()
+                .take(24)
+                .map(|(name, id)| format!("{name}#{id}"))
+                .collect();
+            println!("npc| {} npc spawn(s) in zone: {}", nearby.len(), names.join(", "));
             failures += 1;
             continue;
         }
