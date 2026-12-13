@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "self_target": true, "say": ["#multiclass list"], "listen_secs": 3 },
+    { "save_state": true }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "npc": "Master_of_Games", "say": ["market"], "listen_secs": 3 },
+    { "npc": "Master_of_Games", "nms_dump": true, "nms_expect": "Marketplace", "listen_secs": 2 }
+  ]
+}
