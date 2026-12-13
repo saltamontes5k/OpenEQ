@@ -2,6 +2,7 @@
 //! dialogue transcript, and assert expected substrings per step. Exit 0 only if all pass.
 use anyhow::{bail, Context};
 use openeq_net::{
+    classes::Classes,
     gameplay::{ChatChannel, Command, GameplayEvent},
     inventory::{InventoryItem, InventorySlot},
     session::ConnectionConfig,
@@ -380,7 +381,8 @@ struct World {
     /// line (e.g. Commonlands -> East Commonlands) bounces the character away.
     position_ready: bool,
     transcript: Vec<String>,
-    classes_bits: Option<u32>,
+    /// Last class mask reported, so a zone re-push does not repeat the line.
+    classes_reported: Option<Classes>,
     /// This zone's entry handshake finished (its 0x5ae2 arrived, so we sent
     /// OP_ClientReady). The zone processes packets from a still-connecting
     /// client against a different table that has no CAuth entry: answering
@@ -388,7 +390,7 @@ struct World {
     /// the whole session its authorization.
     zone_ready: bool,
     /// Bitmask answered most recently in this zone (0x1338 key 1 can change).
-    auth_sent_bits: Option<u32>,
+    auth_sent_bits: Option<Classes>,
     auth_tries: u32,
     auth_retry_at: Option<tokio::time::Instant>,
     auth_echo: bool,
@@ -1047,9 +1049,15 @@ impl World {
         if self.auth_echo || !self.zone_ready || zone.is_zoning() {
             return Ok(());
         }
-        let (Some(id), Some(bits)) = (self.own, self.classes_bits) else {
+        let Some(id) = self.own else {
             return Ok(());
         };
+        // The zone pushes the mask; a multiclass character must echo all of
+        // it, not the profile's single class bit.
+        let bits = zone.classes();
+        if bits.is_empty() {
+            return Ok(());
+        }
         if self.auth_tries >= MAX_CAUTH_TRIES {
             return Ok(());
         }
@@ -1064,7 +1072,7 @@ impl World {
         self.auth_sent_bits = Some(bits);
         self.auth_retry_at = Some(now + CAUTH_RETRY);
         println!(
-            "cauth| sent try {}/{} (classes_bits={bits} spawn={id})",
+            "cauth| sent try {}/{} (classes={bits} spawn={id})",
             self.auth_tries, MAX_CAUTH_TRIES
         );
         Ok(())
@@ -1157,7 +1165,7 @@ impl World {
                         self.auth_tries = 0;
                         self.auth_retry_at = None;
                         self.auth_echo = false;
-                        self.classes_bits = None;
+                        self.classes_reported = None;
                     }
                     ZoneEvent::Gameplay(GameplayEvent::Inventory(items)) => {
                         for item in items {
@@ -1334,10 +1342,16 @@ impl World {
                                 + Duration::from_millis(700),
                         );
                     }
-                    ZoneEvent::AuthStats(stats) => {
-                        if let Some(&(_, bits)) = stats.iter().find(|(key, _)| *key == 1) {
-                            self.classes_bits = Some(bits as u32);
-                            println!("cauth| server bitmask {bits}");
+                    ZoneEvent::AuthStats(_) => {
+                        let classes = zone.classes();
+                        if !classes.is_empty() && self.classes_reported != Some(classes) {
+                            self.classes_reported = Some(classes);
+                            println!(
+                                "classes| {} ({}{})",
+                                classes,
+                                classes.count(),
+                                if classes.is_multiclass() { " classes" } else { " class" }
+                            );
                         }
                     }
                     ZoneEvent::Other { opcode: 0x7777, .. } if !self.auth_echo => {
@@ -1446,7 +1460,7 @@ async fn main() -> anyhow::Result<()> {
         own: None,
         position_ready: false,
         transcript: Vec::new(),
-        classes_bits: None,
+        classes_reported: None,
         zone_ready: false,
         auth_sent_bits: None,
         auth_tries: 0,

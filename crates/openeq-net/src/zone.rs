@@ -3,6 +3,7 @@
 //! Layouts follow EQEmu's RoF2 encoder, including its variable-length spawn
 //! names/equipment and signed, fixed-point position fields. Coordinates here
 //! remain in EQ's Z-up coordinate system; conversion belongs in the renderer.
+use crate::classes::Classes;
 use crate::gameplay::{self, CharacterAppearance, Command, GameplayEvent};
 use crate::{AppPacket, EqStream, StreamError, ZoneOp};
 use std::{collections::VecDeque, future::Future, net::SocketAddr, pin::Pin};
@@ -165,6 +166,10 @@ pub struct ZoneClient {
     pending: VecDeque<ZoneEvent>,
     control: VecDeque<AppPacket>,
     character: String,
+    /// Classes the zone pushed in OP_ServerAuthStats. Empty until the push
+    /// arrives; the profile's `class` byte is only one class of a multiclass
+    /// character, so this is the mask auth and class checks must use.
+    classes: Classes,
     current_zone: Option<(u16, u16)>,
     world: Option<WorldHandoff>,
     handoff: Option<PendingHandoff>,
@@ -196,6 +201,7 @@ impl ZoneClient {
             pending: VecDeque::new(),
             control: VecDeque::new(),
             character: character.into(),
+            classes: Classes::none(),
             current_zone: None,
             world: None,
             handoff: None,
@@ -217,6 +223,13 @@ impl ZoneClient {
     /// Logout after this stage, including when entry is being cancelled.
     pub fn is_ready(&self) -> bool {
         self.ready
+    }
+
+    /// Classes the zone pushed in `OP_ServerAuthStats`, empty until that
+    /// push. Use this rather than the profile's single class byte for auth
+    /// and item class checks: a multiclass character holds several bits.
+    pub fn classes(&self) -> Classes {
+        self.classes
     }
 
     pub fn is_zoning(&self) -> bool {
@@ -395,7 +408,7 @@ impl ZoneClient {
             }
             return Ok(ZoneEvent::Gameplay(event));
         }
-        Ok(match packet.opcode {
+        let event = match packet.opcode {
             op if op == ZoneOp::ZoneEntry as u16 || op == ZoneOp::NewSpawn as u16 => {
                 ZoneEvent::Spawn(parse_spawn(data).ok_or(ZoneError::Malformed("spawn"))?)
             }
@@ -506,7 +519,14 @@ impl ZoneClient {
                 opcode: packet.opcode,
                 size: data.len(),
             },
-        })
+        };
+        if let ZoneEvent::AuthStats(stats) = &event
+            && let Some(&(_, bits)) = stats.iter().find(|(key, _)| *key == 1)
+        {
+            // Key 1 is the class mask the client has to echo in OP_CAuth.
+            self.classes = Classes::from_mask(bits as u32);
+        }
+        Ok(event)
     }
 
     pub async fn send_position(&mut self, id: u32, position: Position) -> Result<(), ZoneError> {
@@ -648,14 +668,14 @@ impl ZoneClient {
     /// never request this exchange.
     pub async fn send_client_auth(
         &self,
-        classes_bits: u32,
+        classes: Classes,
         spawn_id: u32,
         key: u32,
     ) -> Result<(), ZoneError> {
         if self.is_zoning() {
             return Err(ZoneError::Zoning);
         }
-        let value = (classes_bits as u64) * (spawn_id as u64);
+        let value = (classes.bits() as u64) * (spawn_id as u64);
         let mut hash = value.to_le_bytes();
         let key_bytes = key.to_le_bytes();
         for (i, byte) in hash.iter_mut().enumerate() {
